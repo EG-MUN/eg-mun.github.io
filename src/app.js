@@ -171,7 +171,7 @@ function newConf(){
   if(!S.user)return needLogin('Create a free account to organize a conference. You become its secretary general.');
   return `<section class="band"><div class="wrap narrow"><h2>Create a conference</h2><p class="muted">You can change all of this later. Nothing is public until you choose to list it.</p>
   <form class="col" id="newConfForm">
-    <label>Conference name<input name="name" required placeholder="EGYMUN 2027"></label>
+    <label>Conference name<input name="name" required placeholder="EGMUN 2027"></label>
     <label>Theme <small>Optional, e.g. "Rebuilding trust in a divided world"</small><input name="theme"></label>
     <div class="two"><label>First day<input type="date" name="startDate"></label><label>Last day<input type="date" name="endDate"></label></div>
     <div class="two"><label>Venue<input name="venue"></label><label>City<input name="city"></label></div>

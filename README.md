@@ -1,4 +1,4 @@
-# EGYMUN
+# EGMUN
 
 A website for Model UN conferences. Anyone can sign up, organize a conference (committees, topics, theme), take applications by role with open and close dates, allocate committee, country and role, give awards, publish results, and print badges from an uploaded design.
 
