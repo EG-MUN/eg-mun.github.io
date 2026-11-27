@@ -1,0 +1,65 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function signedIn() { return request.auth != null; }
+    function me() { return request.auth.uid; }
+    function conf(cid) { return get(/databases/$(database)/documents/conferences/$(cid)).data; }
+    function isAdmin(cid) { return signedIn() && me() in conf(cid).admins; }
+    function roleOpen(c, r) {
+      return !('roles' in c) ? c.open == true :
+        (r in c.roles && c.roles[r].open == true
+          && (c.roles[r].opensAt == 0 || request.time.toMillis() >= c.roles[r].opensAt)
+          && (c.roles[r].closesAt == 0 || request.time.toMillis() <= c.roles[r].closesAt));
+    }
+    function canSee(cid) { return conf(cid).published == true || isAdmin(cid); }
+
+    // Each person's own profile and list of conferences they applied to.
+    match /users/{uid} {
+      allow read, write: if signedIn() && me() == uid;
+      match /myApps/{cid} { allow read, write: if signedIn() && me() == uid; }
+    }
+
+    match /conferences/{cid} {
+      allow read: if resource.data.published == true || (signedIn() && me() in resource.data.admins);
+      allow create: if signedIn()
+        && request.resource.data.ownerId == me()
+        && request.resource.data.admins == [me()];
+      // Organizers edit everything except who owns it.
+      allow update: if signedIn() && me() in resource.data.admins
+        && request.resource.data.ownerId == resource.data.ownerId
+        && resource.data.ownerId in request.resource.data.admins;
+      // Someone with a valid invite link adds only themselves to the team.
+      allow update: if signedIn() && !(me() in resource.data.admins)
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['admins', 'team'])
+        && request.resource.data.admins == resource.data.admins.concat([me()])
+        && request.resource.data.team.diff(resource.data.get('team', {})).affectedKeys().hasOnly([me()])
+        && exists(/databases/$(database)/documents/conferences/$(cid)/invites/$(request.resource.data.team[me()].code));
+      allow delete: if signedIn() && me() == resource.data.ownerId;
+
+      match /committees/{id} {
+        allow read: if canSee(cid);
+        allow write: if isAdmin(cid);
+      }
+      match /public/{id} {
+        allow read: if canSee(cid);
+        allow write: if isAdmin(cid);
+      }
+      match /awards/{id} { allow read, write: if isAdmin(cid); }
+      match /badges/{id} { allow read, write: if isAdmin(cid); }
+      match /invites/{code} {
+        allow get: if signedIn();
+        allow list, write: if isAdmin(cid);
+      }
+      match /applications/{aid} {
+        allow read: if isAdmin(cid) || (signedIn() && me() == aid);
+        allow write: if isAdmin(cid);
+        // An applicant submits their own application once, while that role is open.
+        allow create: if signedIn() && me() == aid
+          && conf(cid).published == true && roleOpen(conf(cid), request.resource.data.wantRole)
+          && request.resource.data.status == 'New'
+          && request.resource.data.uid == me()
+          && request.resource.data.keys().hasOnly(['uid','firstName','surname','email','phone','school','grade','wantRole','p1','p2','p3','countryPrefs','experience','motivation','status','submittedAt']);
+      }
+    }
+  }
+}

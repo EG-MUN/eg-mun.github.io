@@ -1,0 +1,9 @@
+{
+  "name": "lifemun",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "esbuild src/app.js --bundle --format=esm --splitting --minify --target=es2020 --outdir=docs/js --entry-names=[name] --chunk-names=[name]-[hash]",
+    "dev": "firebase emulators:start --project demo-lifemun"
+  }
+}
