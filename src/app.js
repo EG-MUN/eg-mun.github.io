@@ -99,6 +99,7 @@ function render(){
   const a=document.activeElement;
   if(a&&app.contains(a)&&/^(INPUT|TEXTAREA)$/.test(a.tagName)&&!['checkbox','file','color','radio'].includes(a.type)){S.pending=true;return}
   S.pending=false;
+  if(!S.ui.noRead&&S.conf&&S.ui.qdFor===S.cid&&document.querySelector('.qrow'))readQDraft();S.ui.noRead=0;
   header();
   const r=parse();
   if(r.v==='manage'&&r.tab==='badges'&&S.admin&&Badges.mounted()){Badges.refresh(ctx());return}
@@ -215,6 +216,16 @@ function cResults(){
   <h2 style="margin-top:32px">Allocations</h2>${al.length?`<input id="resQ" class="search" placeholder="Search name, committee or country" value="${esc(S.ui.q)}">
   <table class="stack"><thead><tr><th>Name</th><th>Role</th><th>Committee</th><th>Country</th></tr></thead><tbody>${rows.map(x=>`<tr><td>${esc(x.n)}</td><td>${esc(x.r)}</td><td>${esc(x.c)}</td><td>${x.k?flagImg(x.k)+esc(x.k):''}</td></tr>`).join('')||'<tr><td colspan="4" class="muted">No match.</td></tr>'}</tbody></table>`:'<p class="muted">Allocations have not been published yet.</p>'}`;
 }
+const QTYPES=[['short','Short answer'],['long','Long answer'],['choice','Pick one option'],['yesno','Yes or no']];
+const roleQs=(c,r)=>(c?.questions?.[r]||[]).filter(q=>q.label);
+function roleQsHtml(c,r){
+  const qs=roleQs(c,r);if(!qs.length)return '';
+  return `<fieldset class="rolebox"><legend>Questions for ${esc(r)} applicants</legend>${qs.map((q,i)=>{const n='q_'+i,req=q.required?'required':'',lab=`${esc(q.label)}${q.required?'':' <small>Optional</small>'}`;
+    if(q.type==='long')return `<label>${lab}<textarea name="${n}" ${req}></textarea></label>`;
+    if(q.type==='choice')return `<label>${lab}<select name="${n}" ${req}><option value="">Choose…</option>${(q.options||[]).map(o=>`<option>${esc(o)}</option>`).join('')}</select></label>`;
+    if(q.type==='yesno')return `<label>${lab}<select name="${n}" ${req}><option value="">Choose…</option><option>Yes</option><option>No</option></select></label>`;
+    return `<label>${lab}<input name="${n}" ${req}></label>`}).join('')}</fieldset>`;
+}
 function cApply(c){
   const avail=openRoles(c);
   if(!avail.length)return `<h2>Applications are closed right now</h2>${roleTable(c)}${c.contact?`<p>Questions? Contact ${esc(c.contact)}.</p>`:''}`;
@@ -229,6 +240,7 @@ function cApply(c){
     <div class="two"><label>Email<input name="email" type="email" required value="${esc(p.email||S.user.email)}"></label><label>Phone or WhatsApp<input name="phone" value="${esc(p.phone)}"></label></div>
     <div class="two"><label>School or university<input name="school" value="${esc(p.school)}"></label><label>Grade or year<input name="grade" value="${esc(p.grade)}"></label></div>
     <label>I am applying as<select name="wantRole" required>${avail.map(r=>`<option>${r}</option>`).join('')}</select>${avail.length<ROLES.length?`<small>Only roles that are open right now are listed. ${ROLES.filter(r=>!avail.includes(r)).map(r=>r+': '+roleLine(c,r).toLowerCase()).join(' · ')}</small>`:''}</label>
+    <div id="roleQs">${roleQsHtml(c,avail[0])}</div>
     <div class="two"><label>Committee choice 1<select name="p1">${opts}</select></label><label>Committee choice 2<select name="p2">${opts}</select></label><label>Committee choice 3<select name="p3">${opts}</select></label></div>
     <label>Countries you would like to represent <small>Optional</small><input name="countryPrefs"></label>
     <label>MUN experience <small>Conferences attended, roles, awards</small><textarea name="experience"></textarea></label>
@@ -239,14 +251,14 @@ function cApply(c){
 }
 
 /* ----- organizer ----- */
-const TABS=[['overview','Overview'],['applications','Applications'],['committees','Committees'],['awards','Awards'],['badges','Badges'],['publish','Publish'],['settings','Settings']];
+const TABS=[['overview','Overview'],['applications','Applications'],['committees','Committees'],['awards','Awards'],['questions','Questions'],['badges','Badges'],['publish','Publish'],['settings','Settings']];
 function manage(r){
   if(!S.user)return needLogin('Sign in to manage this conference.');
   if(S.loadErr==='missing'&&!S.conf)return notFound();
   if(!S.conf)return '<section class="band"><div class="wrap"><p class="muted">Loading…</p></div></section>';
   if(!S.admin)return `<section class="band"><div class="wrap"><h2>Organizers only</h2><p class="muted">You are not on this conference's team.</p></div></section>`;
   const c=S.conf,base='#/c/'+esc(c.id)+'/manage/';
-  const T={overview:mOverview,applications:mApps,committees:mComs,awards:mAwards,badges:()=>'<div id="badgeRoot"></div>',publish:mPublish,settings:mSettings}[r.tab]||mOverview;
+  const T={overview:mOverview,applications:mApps,committees:mComs,awards:mAwards,questions:mQuestions,badges:()=>'<div id="badgeRoot"></div>',publish:mPublish,settings:mSettings}[r.tab]||mOverview;
   return `<section class="band manage"><div class="wrap">
   <div class="row between"><div><p class="muted small" style="margin:0">Organizer</p><h2 style="margin:0">${esc(c.name)}</h2></div><a class="btn sm" href="#/c/${esc(c.id)}">View public page</a></div>
   <nav class="tabs scroll">${TABS.map(([k,l])=>`<a href="${base}${k}" ${r.tab===k?'aria-current="page"':''}>${l}</a>`).join('')}</nav>
@@ -291,6 +303,7 @@ function mApps(){
     if(S.ui.open===a.id)h+=`<tr class="detail"><td colspan="7"><div class="cols3">
       <div><p><b>Email</b><br>${esc(a.email||'Not given')}</p><p><b>Phone</b><br>${esc(a.phone||'Not given')}</p><p><b>Country wishes</b><br>${esc(a.countryPrefs||'None')}</p></div>
       <div><p><b>Experience</b><br><span class="prose">${esc(a.experience||'None given')}</span></p><p><b>Motivation</b><br><span class="prose">${esc(a.motivation||'None given')}</span></p></div>
+      ${a.answers?.length?`<div><b>Answers for ${esc(a.wantRole||'')}</b>${a.answers.map(x=>`<p class="small" style="margin:.4em 0"><span class="muted">${esc(x.q)}</span><br><span class="prose">${esc(x.a||'No answer')}</span></p>`).join('')}</div>`:''}
       <div><label>Organizer notes<textarea data-id="${id}" data-f="note">${esc(a.note||'')}</textarea></label><p><button class="btn sm danger" data-act="delApp" data-id="${id}">${S.ui.arm==='app'+a.id?'Click again to delete':'Delete'}</button></p></div></div></td></tr>`;
   }
   return h+'</tbody></table>';
@@ -337,6 +350,25 @@ function mPublish(){
   return `<p class="muted narrow">The public Results page only changes when you press publish, so you can work on allocations and awards privately. Press again any time to update it.</p><div class="grid">
   <div class="card"><h3>Allocations</h3><p>Accepted people with a role: ${b.alloc.length}<br><span class="muted small">${r.allocPublished?'Published, updated '+when(r.allocAt):'Not published'}</span></p><div class="row"><button class="btn pri" data-act="pubAlloc">${r.allocPublished?'Update on site':'Publish to site'}</button>${r.allocPublished?'<button class="btn ghost" data-act="hideAlloc">Hide</button>':''}</div></div>
   <div class="card"><h3>Awards</h3><p>Awards with a recipient: ${b.awards.length}<br><span class="muted small">${r.awardsPublished?'Published, updated '+when(r.awardsAt):'Not published'}</span></p><div class="row"><button class="btn pri" data-act="pubAw">${r.awardsPublished?'Update on site':'Publish to site'}</button>${r.awardsPublished?'<button class="btn ghost" data-act="hideAw">Hide</button>':''}</div></div></div>`;
+}
+function qDraft(){if(!S.ui.qd||S.ui.qdFor!==S.cid){S.ui.qd=JSON.parse(JSON.stringify(S.conf.questions||{}));S.ui.qdFor=S.cid}ROLES.forEach(r=>S.ui.qd[r]??=[]);return S.ui.qd}
+function readQDraft(){const qd=qDraft();document.querySelectorAll('.qrow').forEach(row=>{const q=qd[row.dataset.r]?.[+row.dataset.i];if(!q)return;
+  q.label=row.querySelector('[data-q=label]').value.trim();q.type=row.querySelector('[data-q=type]').value;q.required=row.querySelector('[data-q=required]').checked;
+  const o=row.querySelector('[data-q=options]');q.options=o?o.value.split(',').map(x=>x.trim()).filter(Boolean):(q.options||[])});return qd}
+function mQuestions(){
+  const qd=qDraft();
+  return `<p class="muted narrow">Add your own questions for each role. Applicants answer them on the application form, and you see the answers under Applications, Details. Leave a role empty to ask nothing extra. Everyone is always asked for their name, contact details, school, committee choices and experience.</p>
+  ${ROLES.map(r=>`<div class="card"><div class="row between"><h3 style="margin:0">${r}</h3><span class="muted small">${qd[r].length?qd[r].length+' question'+(qd[r].length>1?'s':''):'No extra questions'}</span></div>
+    ${qd[r].map((q,i)=>`<div class="qrow" data-r="${r}" data-i="${i}">
+      <label>Question ${i+1}<input data-q="label" value="${esc(q.label||'')}" placeholder="e.g. Why would you be a good chair?"></label>
+      <div class="row"><select data-q="type" data-act="qtype" class="auto">${QTYPES.map(([k,l])=>`<option value="${k}" ${k===(q.type||'short')?'selected':''}>${l}</option>`).join('')}</select>
+      <label class="check"><input type="checkbox" data-q="required" ${q.required?'checked':''}> Required</label>
+      <span style="flex:1"></span>
+      <button class="btn sm ghost" data-act="qmove" data-r="${r}" data-i="${i}" data-v="-1" ${i?'':'disabled'} aria-label="Move up">↑</button><button class="btn sm ghost" data-act="qmove" data-r="${r}" data-i="${i}" data-v="1" ${i<qd[r].length-1?'':'disabled'} aria-label="Move down">↓</button><button class="btn sm ghost danger" data-act="qdel" data-r="${r}" data-i="${i}">Remove</button></div>
+      ${q.type==='choice'?`<label>Options <small>Separate with commas</small><input data-q="options" value="${esc((q.options||[]).join(', '))}" placeholder="Option A, Option B, Option C"></label>`:''}
+    </div>`).join('')}
+    <button class="btn sm" data-act="qadd" data-r="${r}">Add a question</button></div>`).join('')}
+  <div class="row" style="position:sticky;bottom:0;background:var(--bg);padding:12px 0"><button class="btn pri" data-act="qsave">Save questions</button><span class="muted small">${S.ui.qdirty?'You have unsaved changes.':''}</span></div>`;
 }
 function mSettings(){
   const c=S.conf,isOwner=c.ownerId===S.user.uid;const team=c.team||{};
@@ -389,6 +421,9 @@ function flagCheck(){const t=$('#comCountries'),o=$('#flagCheck');if(!t||!o)retu
 app.addEventListener('change',async e=>{
   const t=e.target,ap=parse();
   if(['fs','fr','fc'].includes(t.id)){S.ui[t.id]=t.value;return render()}
+  if(t.name==='wantRole'&&t.form?.id==='applyForm'){const box=$('#roleQs');if(box)box.innerHTML=roleQsHtml(S.conf,t.value);return}
+  if(t.dataset.q==='type'){document.activeElement?.blur();readQDraft();S.ui.qdirty=1;return (S.ui.noRead=1,render())}
+  if(t.dataset.q){S.ui.qdirty=1;return}
   if(t.dataset.aw){await save(`conferences/${S.cid}/awards/${t.dataset.aw}`,{[t.dataset.f]:t.value});return}
   const id=t.dataset.id,f=t.dataset.f;if(!id||!f||ap.v!=='manage')return;
   const a=appById(id);if(!a)return;const up={[f]:t.value};
@@ -413,7 +448,9 @@ app.addEventListener('submit',async e=>{
     if(await save('conferences/'+id,body,'set')){toast('Conference created');S.myConfs=null;go(`#/c/${id}/manage/committees`)}
   }
   if(f.id==='applyForm'){
-    const c=S.conf;const body={...d,uid:S.user.uid,status:'New',submittedAt:Date.now()};
+    const c=S.conf;Object.keys(d).filter(k=>k.startsWith('q_')).forEach(k=>delete d[k]);
+    const body={...d,uid:S.user.uid,status:'New',submittedAt:Date.now()};
+    const qs=roleQs(c,d.wantRole);if(qs.length)body.answers=qs.map((q,i)=>({q:q.label,a:String(f.elements['q_'+i]?.value||'').trim()}));
     if(await save(`conferences/${c.id}/applications/${S.user.uid}`,body,'set')){
       await save(`users/${S.user.uid}/myApps/${c.id}`,{cid:c.id,confName:c.name,at:Date.now()},'set');
       if(!S.profile?.school&&d.school)save('users/'+S.user.uid,{school:d.school,grade:d.grade,phone:d.phone},'merge');
@@ -443,6 +480,12 @@ app.addEventListener('click',async e=>{
   const cp=p=>`conferences/${S.cid}/${p}`;
   try{
   if(act==='rolesAll'){document.querySelectorAll('#confForm [name^=ro_]').forEach(x=>x.checked=!!b.dataset.v)}
+  if(act==='qadd'){document.activeElement?.blur();const qd=readQDraft();qd[b.dataset.r].push({label:'',type:'short',required:false,options:[]});S.ui.qdirty=1;(S.ui.noRead=1,render());const rows=document.querySelectorAll(`.qrow[data-r="${b.dataset.r}"] [data-q=label]`);rows[rows.length-1]?.focus()}
+  if(act==='qdel'){document.activeElement?.blur();const qd=readQDraft();qd[b.dataset.r].splice(+b.dataset.i,1);S.ui.qdirty=1;(S.ui.noRead=1,render())}
+  if(act==='qmove'){document.activeElement?.blur();const qd=readQDraft(),l=qd[b.dataset.r],i=+b.dataset.i,j=i+ +b.dataset.v;[l[i],l[j]]=[l[j],l[i]];S.ui.qdirty=1;(S.ui.noRead=1,render())}
+  if(act==='qsave'){document.activeElement?.blur();const qd=readQDraft();const bad=ROLES.flatMap(r=>qd[r].filter(q=>q.type==='choice'&&q.label&&(q.options||[]).length<2).map(q=>q.label));if(bad.length){toast('Add at least 2 options for: '+bad[0]);return}
+    const clean=Object.fromEntries(ROLES.map(r=>[r,qd[r].filter(q=>q.label).map(q=>({label:q.label,type:q.type||'short',required:!!q.required,options:q.type==='choice'?q.options:[]}))]));
+    if(await save('conferences/'+S.cid,{questions:clean})){S.ui.qd=null;S.ui.qdirty=0;toast('Questions saved');render()}}
   if(act==='google'){const pr=new F.GoogleAuthProvider();const cr=await F.signInWithPopup(F.auth,pr);const ex=await F.getDoc(F.D('users/'+cr.user.uid));if(!ex.exists()){const [fn,...sn]=(cr.user.displayName||'').split(' ');await F.setDoc(F.D('users/'+cr.user.uid),{firstName:fn||'',surname:sn.join(' '),email:cr.user.email,createdAt:Date.now()},{merge:true})}afterLogin()}
   if(act==='reset'){const em=document.querySelector('#authForm [name=email]').value;if(!em){toast('Type your email first, then click again.');return}await F.sendPasswordResetEmail(F.auth,em);toast('Password reset email sent')}
   if(act==='signout'){await F.signOut(F.auth);go('#/')}
@@ -458,7 +501,7 @@ app.addEventListener('click',async e=>{
   if(act==='impPreview'){u.impText=$('#impText').value;const r=mapImport(u.impText,S.coms);if(!r){toast('Could not find a header row with a name column.');return}u.importRows=r;render()}
   if(act==='impGo'&&u.importRows){b.disabled=true;let n=0;const rows=u.importRows;for(let i=0;i<rows.length;i+=400){const bt=F.writeBatch(F.db);rows.slice(i,i+400).forEach(o=>bt.set(F.D(cp('applications/'+F.newId('x'))),o));await bt.commit();n+=Math.min(400,rows.length-i)}u.importRows=null;u.impText='';u.panel=null;toast(`Imported ${n} people`);render()}
   if(act==='export'){const cols=[['firstName','First name'],['surname','Surname'],['email','Email'],['phone','Phone'],['school','School'],['grade','Grade'],['wantRole','Applied as'],['status','Status'],['role','Role'],['committee','Committee'],['country','Country'],['note','Notes']];
-    const tsv=[cols.map(c=>c[1]).join('\t'),...S.apps.map(a=>cols.map(([k])=>String(k==='committee'?(comById(a[k])?.name||''):a[k]??'').replace(/[\t\n]/g,' ')).join('\t'))].join('\n');
+    const tsv=[[...cols.map(c=>c[1]),'Answers'].join('\t'),...S.apps.map(a=>[...cols.map(([k])=>String(k==='committee'?(comById(a[k])?.name||''):a[k]??'')),(a.answers||[]).map(x=>x.q+': '+x.a).join(' | ')].map(v=>v.replace(/[\t\n]/g,' ')).join('\t'))].join('\n');
     await navigator.clipboard.writeText(tsv);toast('Copied. Paste into Google Sheets or Excel.')}
   const R=()=>({...(S.results||{})});
   if(act==='pubAlloc'){if(await save(cp('public/results'),{...R(),allocations:buildResults().alloc,allocPublished:true,allocAt:Date.now()},'set'))toast('Allocations published')}

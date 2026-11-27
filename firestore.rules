@@ -58,7 +58,7 @@ service cloud.firestore {
           && conf(cid).published == true && roleOpen(conf(cid), request.resource.data.wantRole)
           && request.resource.data.status == 'New'
           && request.resource.data.uid == me()
-          && request.resource.data.keys().hasOnly(['uid','firstName','surname','email','phone','school','grade','wantRole','p1','p2','p3','countryPrefs','experience','motivation','status','submittedAt']);
+          && request.resource.data.keys().hasOnly(['uid','firstName','surname','email','phone','school','grade','wantRole','p1','p2','p3','countryPrefs','experience','motivation','answers','status','submittedAt']);
       }
     }
   }
