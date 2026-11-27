@@ -28,7 +28,7 @@ function people(){
   const c=C.S;return c.apps.filter(a=>a.status==='Accepted'&&a.role&&(!pf.role||a.role===pf.role)&&(!pf.com||a.committee===pf.com)).map(personOf)
     .sort((x,y)=>(x.committee+'|'+x.country+'|'+x.fullName).localeCompare(y.committee+'|'+y.country+'|'+y.fullName));
 }
-function previewPerson(){const a=C.S.apps.find(x=>x.id===previewId)||C.S.apps.find(x=>x.status==='Accepted'&&x.role==='Delegate'&&x.country);return a?personOf(a):{...SAMPLE,conference:C.S.conf?.name||'LIFEMUN'}}
+function previewPerson(){const a=C.S.apps.find(x=>x.id===previewId)||C.S.apps.find(x=>x.status==='Accepted'&&x.role==='Delegate'&&x.country);return a?personOf(a):{...SAMPLE,conference:C.S.conf?.name||'EGYMUN'}}
 const designFor=p=>designs.find(d=>d.roles?.includes(p.role))||designs.find(d=>!d.roles?.length)||designs[0];
 
 /* ----- drawing ----- */
