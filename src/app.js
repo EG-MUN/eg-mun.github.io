@@ -4,7 +4,7 @@ import {COUNTRIES,isoOf,flagUrl,SC15} from './countries.js';
 import * as Badges from './badges.js';
 
 const app=$('#app');
-const S={user:null,profile:null,authReady:false,
+const S={user:null,profile:null,authReady:false,site:false,blocked:false,adm:null,
   home:null,myConfs:null,myApps:null,
   cid:null,conf:null,coms:[],apps:[],awards:[],results:null,myApp:null,admin:false,loadErr:null,
   ui:{q:'',fs:'',fr:'',fc:'',open:null,panel:null,arm:null,editCom:null,importRows:null,busy:false},pending:false};
@@ -17,6 +17,7 @@ function parse(){
   if(!p.length)return {v:'home'};
   if(p[0]==='c'&&p[1]){if(p[2]==='manage')return {v:'manage',cid:p[1],tab:p[3]||'overview'};return {v:'conf',cid:p[1],sec:p[2]||'about'}}
   if(p[0]==='join')return {v:'join',cid:p[1],code:p[2]};
+  if(p[0]==='admin')return {v:'admin',tab:p[1]};
   return {v:p[0]};
 }
 const go=h=>{location.hash=h};
@@ -28,6 +29,7 @@ function route(){
   if(r.cid)watchConf(r.cid);else if(S.cid){clearSubs();S.cid=null;S.conf=null}
   if(r.v==='home'&&!S.home)loadHome();
   if(r.v==='me'&&S.user)loadMe();
+  if(r.v==='admin'&&S.site&&!S.adm)loadAdmin();
   if(r.v==='join'&&S.user)join(r);
   render();
 }
@@ -103,14 +105,67 @@ function render(){
   header();
   const r=parse();
   if(r.v==='manage'&&r.tab==='badges'&&S.admin&&Badges.mounted()){Badges.refresh(ctx());return}
-  const V={home,login,signup:login,me,new:newConf,conf:confPage,manage,join:joinView}[r.v]||notFound;
+  const V=S.blocked&&!['home','login','signup','conf'].includes(r.v)?blockedView:({home,login,signup:login,me,new:newConf,conf:confPage,manage,join:joinView,admin:adminView}[r.v]||notFound);
   app.innerHTML=V(r);
   if(r.v==='manage'&&r.tab==='badges'&&S.admin)Badges.mount($('#badgeRoot'),ctx());
 }
 app.addEventListener('focusout',()=>setTimeout(()=>{if(S.pending)render()},0));
+/* ---------- site owner ---------- */
+async function loadAdmin(){
+  S.adm='loading';
+  try{
+    const [cs,us,bl,be]=await Promise.all(['conferences','users','blocked','blockedEmails'].map(n=>F.getDocs(F.C(n))));
+    const m=s=>s.docs.map(d=>({id:d.id,...d.data()}));
+    S.adm={confs:m(cs).sort((a,b)=>(b.createdAt||0)-(a.createdAt||0)),users:m(us).sort((a,b)=>(b.createdAt||0)-(a.createdAt||0)),blocked:m(bl),emails:m(be)};
+  }catch(e){S.adm={err:errMsg(e)}}
+  render();
+}
+const isBlockedU=(u)=>S.adm.blocked.some(b=>b.id===u.id)||S.adm.emails.some(b=>b.id===String(u.email||'').toLowerCase());
+function adminView(r){
+  if(!S.user)return needLogin('Sign in with the site owner account.');
+  if(!S.site)return `<section class="band"><div class="wrap narrow"><h2>Site owner only</h2><p>This page is for the people who run EGMUN.</p>
+    <p class="muted small">To make this account a site owner: in Firebase, open Firestore Database, Data, click <b>Start collection</b>, name it <code>siteAdmins</code>, set the Document ID to the code below, add a field <code>name</code> with your name, and save. Then reload this page.</p>
+    <p><b>Your account code:</b> <code>${esc(S.user.uid)}</code> <button class="btn sm" data-act="copyUid">Copy</button></p></div></section>`;
+  const A=S.adm,tab=r.tab||'organizers';
+  if(!A||A==='loading')return '<section class="band"><div class="wrap"><p class="muted">Loading…</p></div></section>';
+  if(A.err)return `<section class="band"><div class="wrap"><h2>Site owner</h2><p class="notice">${esc(A.err)}</p><p class="muted small">If this says permission denied, the security rules in Firebase may need updating.</p></div></section>`;
+  const U=Object.fromEntries(A.users.map(u=>[u.id,u]));
+  const tabs=[['organizers',`Organizers (${A.confs.length})`],['users',`Everyone (${A.users.length})`],['blocked',`Blocked (${A.blocked.length+A.emails.filter(e=>!A.blocked.some(b=>String(b.email||'').toLowerCase()===e.id)).length+A.confs.filter(c=>c.siteBlocked).length})`]];
+  let h='';
+  if(tab==='organizers'){
+    h=`<div class="row" style="margin-bottom:14px"><button class="btn sm" data-act="admExport" data-v="organizers">Copy as spreadsheet</button><button class="btn sm ghost" data-act="admReload">Refresh</button></div>
+    <table class="stack"><thead><tr><th>Conference</th><th>Organizer</th><th>Contact</th><th>Status</th><th></th></tr></thead><tbody>${A.confs.map(c=>{const o=U[c.ownerId]||{};const team=Object.keys(c.team||{}).length;return `<tr>
+      <td><b><a href="#/c/${esc(c.id)}">${esc(c.name)}</a></b><br><span class="muted small">${esc(fmtRange(c.startDate,c.endDate))}${c.city?' · '+esc(c.city):''}${c.createdAt?' · created '+esc(new Date(c.createdAt).toLocaleDateString()):''}</span></td>
+      <td>${esc(fullName(o)||c.team?.[c.ownerId]?.name||'Unknown')}<br><span class="muted small">${esc(o.school||'')}${team>1?` · team of ${team}`:''}</span></td>
+      <td>${o.email?`<a href="mailto:${esc(o.email)}">${esc(o.email)}</a>`:''}<br>${o.phone?`<a href="tel:${esc(o.phone)}">${esc(o.phone)}</a>`:'<span class="muted small">No phone</span>'}</td>
+      <td>${c.siteBlocked?'<span class="pill Rejected">Blocked</span>':c.published?'<span class="pill Accepted">Listed</span>':'<span class="pill">Not listed</span>'}</td>
+      <td>${c.siteBlocked?`<button class="btn sm" data-act="admConf" data-id="${esc(c.id)}" data-v="0">Unblock</button>`:`<button class="btn sm ${S.ui.arm==='bc'+c.id?'hot':''}" data-act="admConf" data-id="${esc(c.id)}" data-v="1">${S.ui.arm==='bc'+c.id?'Click again to block':'Block conference'}</button>`}</td></tr>`}).join('')||'<tr><td colspan="5" class="muted">No conferences yet.</td></tr>'}</tbody></table>`;
+  }
+  if(tab==='users'){
+    const q=S.ui.q.toLowerCase();const list=A.users.filter(u=>!q||[fullName(u),u.email,u.school,u.phone].join(' ').toLowerCase().includes(q));
+    const orgs=new Set(A.confs.flatMap(c=>c.admins||[]));
+    h=`<div class="row" style="margin-bottom:14px"><input type="search" id="admQ" placeholder="Search name, email, school" value="${esc(S.ui.q)}" style="max-width:320px"><button class="btn sm" data-act="admExport" data-v="users">Copy as spreadsheet</button><span class="muted small">${list.length} shown</span></div>
+    <table class="stack"><thead><tr><th>Name</th><th>Contact</th><th>School</th><th></th></tr></thead><tbody>${list.map(u=>{const bl=isBlockedU(u);return `<tr>
+      <td><b>${esc(fullName(u)||'No name')}</b>${orgs.has(u.id)?' <span class="pill">Organizer</span>':''}${bl?' <span class="pill Rejected">Blocked</span>':''}<br><span class="muted small">${u.createdAt?'Joined '+esc(new Date(u.createdAt).toLocaleDateString()):''}</span></td>
+      <td>${u.email?`<a href="mailto:${esc(u.email)}">${esc(u.email)}</a>`:''}<br>${esc(u.phone||'')}</td>
+      <td>${esc(u.school||'')}${u.grade?`<br><span class="muted small">${esc(u.grade)}</span>`:''}</td>
+      <td>${u.id===S.user.uid?'<span class="muted small">You</span>':bl?`<button class="btn sm" data-act="admUnblockU" data-id="${esc(u.id)}">Unblock</button>`:`<button class="btn sm ${S.ui.arm==='bu'+u.id?'hot':''}" data-act="admBlockU" data-id="${esc(u.id)}">${S.ui.arm==='bu'+u.id?'Click again to block':'Block'}</button>`}</td></tr>`}).join('')||'<tr><td colspan="4" class="muted">Nobody found.</td></tr>'}</tbody></table>`;
+  }
+  if(tab==='blocked'){
+    const bc=A.confs.filter(c=>c.siteBlocked);
+    h=`<div class="card" style="margin-bottom:18px"><h3>Block an email address</h3><p class="muted small">Stops anyone using this email from applying, organizing or editing anything, even if they make a new account with it.</p>
+      <form class="row" id="blockEmailForm"><input name="email" type="email" required placeholder="name@example.com" style="max-width:320px"><input name="reason" placeholder="Reason (only you see this)" style="max-width:280px"><button class="btn hot" type="submit">Block</button></form></div>
+    <h3>Blocked people</h3>${A.blocked.length||A.emails.length?`<table><tbody>${[...A.blocked.map(b=>({...b,k:'u'})),...A.emails.filter(e=>!A.blocked.some(b=>String(b.email||'').toLowerCase()===e.id)).map(b=>({...b,email:b.id,k:'e'}))].map(b=>`<tr><td><b>${esc(b.name||b.email)}</b><br><span class="muted small">${esc(b.email||'')}${b.reason?' · '+esc(b.reason):''}${b.at?' · '+esc(new Date(b.at).toLocaleDateString()):''}</span></td><td style="text-align:right"><button class="btn sm" data-act="${b.k==='u'?'admUnblockU':'admUnblockE'}" data-id="${esc(b.id)}">Unblock</button></td></tr>`).join('')}</tbody></table>`:'<p class="muted">Nobody is blocked.</p>'}
+    <h3 style="margin-top:26px">Blocked conferences</h3>${bc.length?`<table><tbody>${bc.map(c=>`<tr><td><b>${esc(c.name)}</b></td><td style="text-align:right"><button class="btn sm" data-act="admConf" data-id="${esc(c.id)}" data-v="0">Unblock</button></td></tr>`).join('')}</tbody></table>`:'<p class="muted">No conferences are blocked.</p>'}`;
+  }
+  return `<section class="band"><div class="wrap"><h2>Site owner</h2><p class="muted">Everything on EGMUN. Only site owners can see this page.</p></div></section>
+  <div class="subnav"><div class="wrap scroll">${tabs.map(([k,l])=>`<a href="#/admin/${k}" ${tab===k?'aria-current="page"':''}>${l}</a>`).join('')}</div></div>
+  <section class="band"><div class="wrap">${h}</div></section>`;
+}
+const blockedView=()=>`<section class="band"><div class="wrap narrow"><h2>This account has been blocked</h2><p>You can no longer apply to or organize conferences on EGMUN. If you think this is a mistake, contact the EGMUN team.</p><p><button class="btn" data-act="signout">Sign out</button></p></div></section>`;
 function header(){
   const u=S.user;
-  $('#nav').innerHTML=`<a href="#/">Conferences</a><a href="#/new">Organize</a>${u?`<a href="#/me">My account</a>`:`<a href="#/login" class="btn sm pri">Sign in</a>`}`;
+  $('#nav').innerHTML=`<a href="#/">Conferences</a><a href="#/new">Organize</a>${u?`${S.site?'<a href="#/admin">Site owner</a>':''}<a href="#/me">My account</a>`:`<a href="#/login" class="btn sm pri">Sign in</a>`}`;
 }
 const notFound=()=>`<section class="band"><div class="wrap"><h2>Page not found</h2><p><a href="#/">Back to conferences</a></p></div></section>`;
 const needLogin=msg=>`<section class="band"><div class="wrap narrow"><h2>Sign in first</h2><p>${esc(msg)}</p><p><a class="btn pri" href="#/login">Sign in or create an account</a></p></div></section>`;
@@ -161,17 +216,21 @@ function me(){
   <div><h3>Conferences you organize</h3>${mc==null?'<p class="muted">Loading…</p>':mc.length?mc.map(c=>`<div class="card row between"><div><b>${esc(c.name)}</b><br><span class="muted small">${c.published?'Listed publicly':'Not listed yet'} · ${esc(fmtRange(c.startDate,c.endDate))}</span></div><a class="btn sm pri" href="#/c/${esc(c.id)}/manage">Manage</a></div>`).join(''):'<p class="muted">None yet. <a href="#/new">Create one</a>.</p>'}
   <h3 style="margin-top:26px">Your applications</h3>${ma==null?'<p class="muted">Loading…</p>':ma.length?ma.map(m=>{const a=m.app||{},pub=m.res?.allocPublished&&a.status==='Accepted'&&a.role;return `<div class="card"><b><a href="#/c/${esc(m.cid)}">${esc(m.confName)}</a></b><br><span class="pill ${esc(a.status||'')}">${esc(a.status||'Sent')}</span> <span class="muted small">Applied as ${esc(a.wantRole||'')}</span>${pub?`<p style="margin:.5em 0 0">Your allocation: <b>${esc(a.role)}</b>${a.committee?`, ${esc(m.res.allocations?.find(x=>x.n===fullName(a))?.c||'')}`:''}${a.country?`, ${flagImg(a.country)} ${esc(a.country)}`:''}</p>`:''}</div>`}).join(''):'<p class="muted">You have not applied anywhere yet. <a href="#/">Browse conferences</a>.</p>'}
   </div>
-  <div><h3>Your details</h3><p class="muted small">Used to fill in your applications and your badge.</p>
+  <div><h3>Your details</h3>${['firstName','surname','school','grade','phone'].some(k=>!p[k])?'<p class="notice">Please fill in all your details below.</p>':''}<p class="muted small">Used to fill in your applications and your badge.</p>
   <form class="col" id="profileForm"><div class="two"><label>First name<input name="firstName" value="${esc(p.firstName)}" required></label><label>Surname<input name="surname" value="${esc(p.surname)}" required></label></div>
-  <label>School or university<input name="school" value="${esc(p.school)}"></label>
-  <div class="two"><label>Grade or year<input name="grade" value="${esc(p.grade)}"></label><label>Phone or WhatsApp<input name="phone" value="${esc(p.phone)}"></label></div>
+  <label>School or university<input name="school" value="${esc(p.school)}" required></label>
+  <div class="two"><label>Grade or year<input name="grade" value="${esc(p.grade)}" required></label><label>Phone or WhatsApp<input name="phone" type="tel" value="${esc(p.phone)}" required></label></div>
   <div><button class="btn pri" type="submit">Save details</button></div></form></div>
   </div></div></section>`;
 }
 function newConf(){
   if(!S.user)return needLogin('Create a free account to organize a conference. You become its secretary general.');
+  const p=S.profile||{};
   return `<section class="band"><div class="wrap narrow"><h2>Create a conference</h2><p class="muted">You can change all of this later. Nothing is public until you choose to list it.</p>
   <form class="col" id="newConfForm">
+    <fieldset class="rolebox"><legend>Your contact details</legend><p class="muted small" style="margin:0">Shared only with the EGMUN team, not shown publicly.</p>
+    <div class="two"><label>First name<input name="o_firstName" required value="${esc(p.firstName)}"></label><label>Surname<input name="o_surname" required value="${esc(p.surname)}"></label></div>
+    <div class="two"><label>Phone or WhatsApp<input name="o_phone" type="tel" required value="${esc(p.phone)}"></label><label>School, university or organization<input name="o_school" required value="${esc(p.school)}"></label></div></fieldset>
     <label>Conference name<input name="name" required placeholder="EGMUN 2027"></label>
     <label>Theme <small>Optional, e.g. "Rebuilding trust in a divided world"</small><input name="theme"></label>
     <div class="two"><label>First day<input type="date" name="startDate"></label><label>Last day<input type="date" name="endDate"></label></div>
@@ -194,7 +253,7 @@ function confPage(r){
   const base='#/c/'+esc(c.id);
   return confHero(c,`<div class="row">${openRoles(c).length?`<a class="btn pri" href="${base}/apply">Apply now</a>`:''}${S.admin?`<a class="btn ghost on-dark" href="${base}/manage">Manage this conference</a>`:''}</div>`)+
   `<div class="subnav"><div class="wrap scroll">${secs.map(([k,l])=>`<a href="${base}/${k}" ${r.sec===k?'aria-current="page"':''}>${l}</a>`).join('')}</div></div>
-  <section class="band"><div class="wrap">${!c.published?'<p class="notice">This conference is not listed publicly yet. Only organizers can see it.</p>':''}${({about:cAbout,committees:cComs,results:cResults,apply:cApply}[r.sec]||cAbout)(c)}</div></section>`;
+  <section class="band"><div class="wrap">${c.siteBlocked?'<p class="notice">This conference has been blocked by the EGMUN team. It is hidden and cannot take applications.</p>':!c.published?'<p class="notice">This conference is not listed publicly yet. Only organizers can see it.</p>':''}${({about:cAbout,committees:cComs,results:cResults,apply:cApply}[r.sec]||cAbout)(c)}</div></section>`;
 }
 function cAbout(c){
   return `${c.about?`<div class="prose">${esc(c.about)}</div>`:'<p class="muted">The organizers have not written a description yet.</p>'}
@@ -237,8 +296,8 @@ function cApply(c){
   return `<h2>Apply to ${esc(c.name)}</h2>${c.deadline?`<p class="muted">Deadline: ${esc(fmtDate(c.deadline))}</p>`:''}
   <form class="col" id="applyForm">
     <div class="two"><label>First name<input name="firstName" required value="${esc(p.firstName)}"></label><label>Surname<input name="surname" required value="${esc(p.surname)}"></label></div>
-    <div class="two"><label>Email<input name="email" type="email" required value="${esc(p.email||S.user.email)}"></label><label>Phone or WhatsApp<input name="phone" value="${esc(p.phone)}"></label></div>
-    <div class="two"><label>School or university<input name="school" value="${esc(p.school)}"></label><label>Grade or year<input name="grade" value="${esc(p.grade)}"></label></div>
+    <div class="two"><label>Email<input name="email" type="email" required value="${esc(p.email||S.user.email)}"></label><label>Phone or WhatsApp<input name="phone" type="tel" required value="${esc(p.phone)}"></label></div>
+    <div class="two"><label>School or university<input name="school" required value="${esc(p.school)}"></label><label>Grade or year<input name="grade" required value="${esc(p.grade)}"></label></div>
     <label>I am applying as<select name="wantRole" required>${avail.map(r=>`<option>${r}</option>`).join('')}</select>${avail.length<ROLES.length?`<small>Only roles that are open right now are listed. ${ROLES.filter(r=>!avail.includes(r)).map(r=>r+': '+roleLine(c,r).toLowerCase()).join(' · ')}</small>`:''}</label>
     <div id="roleQs">${roleQsHtml(c,avail[0])}</div>
     <div class="two"><label>Committee choice 1<select name="p1">${opts}</select></label><label>Committee choice 2<select name="p2">${opts}</select></label><label>Committee choice 3<select name="p3">${opts}</select></label></div>
@@ -414,7 +473,7 @@ const ctx=()=>({S,save,comById,fullName,F,toast,esc,render});
 /* ---------- events ---------- */
 app.addEventListener('input',e=>{
   const t=e.target;
-  if(['homeQ','resQ','appQ'].includes(t.id)){S.ui.q=t.value;const pos=t.selectionStart,id=t.id;S.pending=false;t.blur();render();const el=document.getElementById(id);if(el){el.focus();el.setSelectionRange(pos,pos)}}
+  if(['homeQ','resQ','appQ','admQ'].includes(t.id)){S.ui.q=t.value;const pos=t.selectionStart,id=t.id;S.pending=false;t.blur();render();const el=document.getElementById(id);if(el){el.focus();el.setSelectionRange(pos,pos)}}
   if(t.id==='comCountries')flagCheck();
 });
 function flagCheck(){const t=$('#comCountries'),o=$('#flagCheck');if(!t||!o)return;const l=t.value.split('\n').map(s=>s.trim()).filter(Boolean);const miss=l.filter(n=>!isoOf(n));o.textContent=`${l.length} countries${miss.length?`, no flag for: ${miss.slice(0,4).join(', ')}${miss.length>4?'…':''}`:''}`}
@@ -443,6 +502,8 @@ app.addEventListener('submit',async e=>{
   }
   if(f.id==='profileForm'){if(await save('users/'+S.user.uid,{...d,email:S.user.email},'merge')){S.profile={...S.profile,...d};toast('Saved')}}
   if(f.id==='newConfForm'){
+    const o={firstName:d.o_firstName,surname:d.o_surname,phone:d.o_phone,school:d.o_school};Object.keys(d).filter(k=>k.startsWith('o_')).forEach(k=>delete d[k]);
+    if(!await save('users/'+S.user.uid,{...o,email:S.user.email},'merge'))return;S.profile={...S.profile,...o};
     const id=F.newId('conferences');const p=S.profile||{};
     const body={...d,ownerId:S.user.uid,admins:[S.user.uid],team:{[S.user.uid]:{name:fullName(p)||S.user.email}},published:false,open:true,roles:defaultRoles(),color:'#1b4fb3',awardTypes:AWARD_TYPES,createdAt:Date.now()};
     if(await save('conferences/'+id,body,'set')){toast('Conference created');S.myConfs=null;go(`#/c/${id}/manage/committees`)}
@@ -453,10 +514,11 @@ app.addEventListener('submit',async e=>{
     const qs=roleQs(c,d.wantRole);if(qs.length)body.answers=qs.map((q,i)=>({q:q.label,a:String(f.elements['q_'+i]?.value||'').trim()}));
     if(await save(`conferences/${c.id}/applications/${S.user.uid}`,body,'set')){
       await save(`users/${S.user.uid}/myApps/${c.id}`,{cid:c.id,confName:c.name,at:Date.now()},'set');
-      if(!S.profile?.school&&d.school)save('users/'+S.user.uid,{school:d.school,grade:d.grade,phone:d.phone},'merge');
+      save('users/'+S.user.uid,{firstName:d.firstName,surname:d.surname,school:d.school,grade:d.grade,phone:d.phone},'merge');S.profile={...S.profile,firstName:d.firstName,surname:d.surname,school:d.school,grade:d.grade,phone:d.phone};
       S.myApp=body;S.myApps=null;toast('Application sent');render();
     }
   }
+  if(f.id==='blockEmailForm'){const em=String(d.email).trim().toLowerCase();if(await save('blockedEmails/'+em,{reason:d.reason||'',at:Date.now(),by:S.user.uid},'set')){toast('Blocked '+em);loadAdmin()}}
   if(f.id==='addForm'){if(await save(`conferences/${S.cid}/applications/${F.newId('x')}`,{...d,status:'New',submittedAt:Date.now(),source:'manual'},'set')){S.ui.panel=null;toast('Added');render()}}
   if(f.id==='comForm'){
     const id=f.dataset.id||F.newId('x');const old=comById(id);
@@ -467,7 +529,7 @@ app.addEventListener('submit',async e=>{
   if(f.id==='confForm'){
     const roles={};ROLES.forEach((r,i)=>{const from=d['rf_'+i]||'',to=d['rt_'+i]||'';roles[r]={open:!!f['ro_'+i].checked,from,to,opensAt:dayStart(from),closesAt:dayEnd(to)};delete d['ro_'+i];delete d['rf_'+i];delete d['rt_'+i]});
     if(ROLES.some(r=>roles[r].from&&roles[r].to&&roles[r].to<roles[r].from)){toast('A closing date is before its opening date.');return}
-    d.roles=roles;d.open=ROLES.some(r=>roles[r].open);d.published=f.published.checked;d.awardTypes=String(d.awardTypes).split('\n').map(s=>s.trim()).filter(Boolean);
+    d.roles=roles;d.open=ROLES.some(r=>roles[r].open);d.published=f.published.checked;if(d.published&&S.conf.siteBlocked){toast('This conference has been blocked by the EGMUN team, so it cannot be listed.');return}d.awardTypes=String(d.awardTypes).split('\n').map(s=>s.trim()).filter(Boolean);
     if(await save('conferences/'+S.cid,d)){toast('Settings saved');S.home=null}
   }
   }catch(err){toast(errMsg(err))}finally{busy(false)}
@@ -478,6 +540,19 @@ app.addEventListener('click',async e=>{
   if(b.tagName==='A')e.preventDefault();
   const arm=k=>{if(u.arm===k){u.arm=null;return true}u.arm=k;render();return false};
   const cp=p=>`conferences/${S.cid}/${p}`;
+  if(act==='copyUid'){await navigator.clipboard.writeText(S.user.uid);toast('Copied')}
+  if(act==='admReload')loadAdmin();
+  if(act==='admConf'){const on=b.dataset.v==='1';if(on&&!arm('bc'+id))return;
+    if(await save('conferences/'+id,on?{siteBlocked:true,published:false}:{siteBlocked:false})){toast(on?'Conference blocked and hidden':'Conference unblocked. Its organizers can list it again.');loadAdmin()}}
+  if(act==='admBlockU'){if(!arm('bu'+id))return;const x=S.adm.users.find(v=>v.id===id)||{};
+    if(await save('blocked/'+id,{name:fullName(x),email:x.email||'',at:Date.now(),by:S.user.uid},'set')){if(x.email)await save('blockedEmails/'+String(x.email).toLowerCase(),{reason:'',at:Date.now(),by:S.user.uid,uid:id},'set');toast('Blocked');loadAdmin()}}
+  if(act==='admUnblockU'){const x=S.adm.users.find(v=>v.id===id)||S.adm.blocked.find(v=>v.id===id)||{};
+    if(await save('blocked/'+id,{},'delete')){if(x.email)await save('blockedEmails/'+String(x.email).toLowerCase(),{},'delete');toast('Unblocked');loadAdmin()}}
+  if(act==='admUnblockE'){if(await save('blockedEmails/'+id,{},'delete')){toast('Unblocked');loadAdmin()}}
+  if(act==='admExport'){const A=S.adm,U=Object.fromEntries(A.users.map(u=>[u.id,u]));const cl=v=>String(v??'').replace(/[\t\n]/g,' ');
+    const rows=b.dataset.v==='organizers'?[['Conference','Dates','City','Status','Organizer','Email','Phone','School'],...A.confs.map(c=>{const o=U[c.ownerId]||{};return [c.name,fmtRange(c.startDate,c.endDate),c.city,c.siteBlocked?'Blocked':c.published?'Listed':'Not listed',fullName(o),o.email,o.phone,o.school]})]
+      :[['First name','Surname','Email','Phone','School','Grade','Blocked'],...A.users.map(u=>[u.firstName,u.surname,u.email,u.phone,u.school,u.grade,isBlockedU(u)?'Yes':''])];
+    await navigator.clipboard.writeText(rows.map(r=>r.map(cl).join('\t')).join('\n'));toast('Copied. Paste into Google Sheets or Excel.')}
   try{
   if(act==='rolesAll'){document.querySelectorAll('#confForm [name^=ro_]').forEach(x=>x.checked=!!b.dataset.v)}
   if(act==='qadd'){document.activeElement?.blur();const qd=readQDraft();qd[b.dataset.r].push({label:'',type:'short',required:false,options:[]});S.ui.qdirty=1;(S.ui.noRead=1,render());const rows=document.querySelectorAll(`.qrow[data-r="${b.dataset.r}"] [data-q=label]`);rows[rows.length-1]?.focus()}
@@ -520,7 +595,11 @@ function afterLogin(){const r=parse();if(r.v==='login'||r.v==='signup')go(S.retu
 /* ---------- auth ---------- */
 F.onAuthStateChanged(F.auth,async user=>{
   S.user=user;S.profile=null;S.myConfs=null;S.myApps=null;
-  if(user){try{const p=await F.getDoc(F.D('users/'+user.uid));S.profile=p.exists()?p.data():{email:user.email}}catch{S.profile={email:user.email}}}
+  S.site=false;S.blocked=false;S.adm=null;
+  if(user){try{const p=await F.getDoc(F.D('users/'+user.uid));S.profile=p.exists()?p.data():{email:user.email}}catch{S.profile={email:user.email}}
+    const ok=async path=>{try{return (await F.getDoc(F.D(path))).exists()}catch{return false}};
+    const [si,bu,be]=await Promise.all([ok('siteAdmins/'+user.uid),ok('blocked/'+user.uid),user.email?ok('blockedEmails/'+user.email.toLowerCase()):false]);
+    S.site=si;S.blocked=!si&&(bu||be);}
   S.authReady=true;subsKey='';route();
 });
 addEventListener('hashchange',()=>{const r=parse();if(r.v!=='login'&&r.v!=='signup')S.returnTo=location.hash});

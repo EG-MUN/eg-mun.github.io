@@ -11,50 +11,83 @@ service cloud.firestore {
           && (c.roles[r].opensAt == 0 || request.time.toMillis() >= c.roles[r].opensAt)
           && (c.roles[r].closesAt == 0 || request.time.toMillis() <= c.roles[r].closesAt));
     }
-    function canSee(cid) { return conf(cid).published == true || isAdmin(cid); }
+    function canSee(cid) { return conf(cid).published == true || isAdmin(cid) || isSite(); }
+    // Site owners are listed by hand in the siteAdmins collection in the Firebase console.
+    function isSite() { return signedIn() && exists(/databases/$(database)/documents/siteAdmins/$(me())); }
+    function myEmail() { return request.auth.token.get('email', '').lower(); }
+    function notBlocked() {
+      return !exists(/databases/$(database)/documents/blocked/$(me()))
+        && (myEmail() == '' || !exists(/databases/$(database)/documents/blockedEmails/$(myEmail())));
+    }
+    function active() { return signedIn() && notBlocked(); }
+    function canEdit(cid) { return isAdmin(cid) && notBlocked(); }
+    function keeps(k) { return request.resource.data.get(k, false) == resource.data.get(k, false); }
+
+    match /siteAdmins/{uid} {
+      allow get: if signedIn() && me() == uid;
+      allow list: if isSite();
+    }
+    match /blocked/{uid} {
+      allow get: if signedIn() && me() == uid || isSite();
+      allow list, write: if isSite();
+    }
+    match /blockedEmails/{email} {
+      allow get: if signedIn() && myEmail() == email || isSite();
+      allow list, write: if isSite();
+    }
 
     // Each person's own profile and list of conferences they applied to.
     match /users/{uid} {
-      allow read, write: if signedIn() && me() == uid;
+      allow read: if signedIn() && me() == uid || isSite();
+      allow write: if signedIn() && me() == uid;
       match /myApps/{cid} { allow read, write: if signedIn() && me() == uid; }
     }
 
     match /conferences/{cid} {
-      allow read: if resource.data.published == true || (signedIn() && me() in resource.data.admins);
-      allow create: if signedIn()
+      allow read: if resource.data.published == true || (signedIn() && me() in resource.data.admins) || isSite();
+      allow create: if active()
+        && request.resource.data.get('siteBlocked', false) == false
         && request.resource.data.ownerId == me()
         && request.resource.data.admins == [me()];
       // Organizers edit everything except who owns it.
-      allow update: if signedIn() && me() in resource.data.admins
+      allow update: if active() && me() in resource.data.admins
+        && keeps('siteBlocked')
+        && !(resource.data.get('siteBlocked', false) == true && request.resource.data.published == true)
         && request.resource.data.ownerId == resource.data.ownerId
         && resource.data.ownerId in request.resource.data.admins;
       // Someone with a valid invite link adds only themselves to the team.
-      allow update: if signedIn() && !(me() in resource.data.admins)
+      allow update: if active() && !(me() in resource.data.admins)
         && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['admins', 'team'])
         && request.resource.data.admins == resource.data.admins.concat([me()])
         && request.resource.data.team.diff(resource.data.get('team', {})).affectedKeys().hasOnly([me()])
         && exists(/databases/$(database)/documents/conferences/$(cid)/invites/$(request.resource.data.team[me()].code));
-      allow delete: if signedIn() && me() == resource.data.ownerId;
+      // Site owners block or unblock a conference.
+      allow update: if isSite()
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['siteBlocked', 'published']);
+      allow delete: if active() && me() == resource.data.ownerId || isSite();
 
       match /committees/{id} {
         allow read: if canSee(cid);
-        allow write: if isAdmin(cid);
+        allow write: if canEdit(cid);
       }
       match /public/{id} {
         allow read: if canSee(cid);
-        allow write: if isAdmin(cid);
+        allow write: if canEdit(cid);
       }
-      match /awards/{id} { allow read, write: if isAdmin(cid); }
-      match /badges/{id} { allow read, write: if isAdmin(cid); }
+      match /awards/{id} { allow read: if isAdmin(cid);
+        allow write: if canEdit(cid); }
+      match /badges/{id} { allow read: if isAdmin(cid);
+        allow write: if canEdit(cid); }
       match /invites/{code} {
         allow get: if signedIn();
-        allow list, write: if isAdmin(cid);
+        allow list: if isAdmin(cid);
+        allow write: if canEdit(cid);
       }
       match /applications/{aid} {
-        allow read: if isAdmin(cid) || (signedIn() && me() == aid);
-        allow write: if isAdmin(cid);
+        allow read: if isAdmin(cid) || isSite() || (signedIn() && me() == aid);
+        allow write: if canEdit(cid);
         // An applicant submits their own application once, while that role is open.
-        allow create: if signedIn() && me() == aid
+        allow create: if active() && me() == aid
           && conf(cid).published == true && roleOpen(conf(cid), request.resource.data.wantRole)
           && request.resource.data.status == 'New'
           && request.resource.data.uid == me()
